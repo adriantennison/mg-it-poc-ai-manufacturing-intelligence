@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AI Manufacturing Intelligence Pipeline — MG IT Solutions POC
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Tracing: Active
+    Environment:
+      Variables:
+        RAW_DATA_BUCKET: !Ref RawDataBucket
+        QUALITY_TABLE: !Ref QualityEventsTable
+        YIELD_TABLE: !Ref YieldPredictionsTable
+        OEE_TABLE: !Ref OEEMetricsTable
+        ALERTS_TABLE: !Ref AlertsTable
+        ALERT_TOPIC_ARN: !Ref AlertTopic
+        BEDROCK_MODEL_ID: anthropic.claude-sonnet-4-6-20250514-v1:0
+        REPORTS_BUCKET: !Ref ReportsBucket
+
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+  AlertEmail:
+    Type: String
+    Default: alerts@mgitsolutions.co.uk
+
+Resources:
+  RawDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+
+  ReportsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+
+  QualityEventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: line_id
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: line_id
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+
+  YieldPredictionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: product_id
+          AttributeType: S
+        - AttributeName: batch_timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: product_id
+          KeyType: HASH
+        - AttributeName: batch_timestamp
+          KeyType: RANGE
+
+  OEEMetricsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: line_id
+          AttributeType: S
+        - AttributeName: shift_timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: line_id
+          KeyType: HASH
+        - AttributeName: shift_timestamp
+          KeyType: RANGE
+
+  AlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alert_type
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alert_type
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub mfg-intelligence-alerts-${Environment}
+
+  QualityAnalysisFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-quality-analysis-${Environment}
+      Handler: handlers/quality_analysis.handler
+      MemorySize: 16384
+      Timeout: 300
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref QualityEventsTable
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+
+  YieldPredictionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-yield-prediction-${Environment}
+      Handler: handlers/yield_prediction.handler
+      MemorySize: 16384
+      Timeout: 300
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref YieldPredictionsTable
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+
+  OEEOptimisationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-oee-optimisation-${Environment}
+      Handler: handlers/oee_optimisation.handler
+      MemorySize: 8192
+      Timeout: 180
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OEEMetricsTable
+
+  RootCauseAnalysisFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-root-cause-analysis-${Environment}
+      Handler: handlers/root_cause_analysis.handler
+      MemorySize: 16384
+      Timeout: 300
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref QualityEventsTable
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+
+  ReportGenerationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-generate-reports-${Environment}
+      Handler: handlers/generate_reports.handler
+      MemorySize: 4096
+      Timeout: 300
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref ReportsBucket
+
+  DashboardApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub mfg-dashboard-api-${Environment}
+      Handler: handlers/dashboard_api.handler
+      MemorySize: 1024
+      Timeout: 30
+      Events:
+        GetQuality:
+          Type: Api
+          Properties:
+            Path: /quality
+            Method: GET
+        GetYield:
+          Type: Api
+          Properties:
+            Path: /yield
+            Method: GET
+        GetOEE:
+          Type: Api
+          Properties:
+            Path: /oee
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub https://${ServerlessRestApi}.execute-api.eu-west-2.amazonaws.com/Prod/
